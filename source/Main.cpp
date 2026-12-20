@@ -5,6 +5,7 @@
 #include <fstream>
 #include <streambuf>
 #include <array>
+#include <cstdint>
 
 #include <SDL.h>
 
@@ -33,30 +34,89 @@ static TouchControls* touchControls = nullptr;
 static uint32_t renderBuffer[RENDER_WIDTH * RENDER_HEIGHT];
 
 /// <summary>
+/// Smallest valid ROM image: 16 byte iNES header + 32 KiB PRG + 8 KiB CHR. The engine reads CHR data at
+/// offset 16 + 2 * 16384, so a shorter file would be read out of bounds.
+/// </summary>
+static constexpr Sint64 MIN_ROM_IMAGE_SIZE = 16 + 2 * 16384 + 8192;
+
+/// <summary>
+/// Open the configured ROM file. On Android the ROM is not bundled with the app: it is looked up in the app's
+/// external and internal storage directories first, then through SDL's default lookup (APK assets or a literal path).
+/// </summary>
+static SDL_RWops* openRomFile()
+{
+	const std::string& name = Configuration::getRomFileName();
+#ifdef __ANDROID__
+	if (!name.empty() && name[0] != '/')
+	{
+		const char* directories[] = { SDL_AndroidGetExternalStoragePath(), SDL_AndroidGetInternalStoragePath() };
+		for (const char* directory : directories)
+		{
+			if (directory == nullptr)
+			{
+				continue;
+			}
+			SDL_RWops* file = SDL_RWFromFile((std::string(directory) + "/" + name).c_str(), "rb");
+			if (file != nullptr)
+			{
+				return file;
+			}
+		}
+	}
+#endif
+	return SDL_RWFromFile(name.c_str(), "rb");
+}
+
+/// <summary>
+/// Report a ROM loading problem. On Android there is no console, so log it and show a dialog that says where the
+/// ROM file has to be placed.
+/// </summary>
+static void reportRomError(const std::string& message)
+{
+	std::cout << message << "\n";
+#ifdef __ANDROID__
+	SDL_Log("%s", message.c_str());
+	const char* externalPath = SDL_AndroidGetExternalStoragePath();
+	std::string text = message + "\n\nCopy your own, unmodified ROM file named\n\"" + Configuration::getRomFileName()
+		+ "\"\ninto this folder and start the app again:\n" + (externalPath != nullptr ? externalPath : "(app storage is unavailable)");
+	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_TITLE, text.c_str(), nullptr);
+#endif
+}
+
+/// <summary>
 /// Load the Super Mario Bros. ROM image.
 /// </summary>
 /// <returns>true if the file was loaded successfully.</returns>
 static bool loadRomImage()
 {
-	SDL_RWops* file = SDL_RWFromFile(Configuration::getRomFileName().c_str(), "rb");
+	SDL_RWops* file = openRomFile();
 	if (file == nullptr)
 	{
-		std::cout << "Failed to open the file \"" << Configuration::getRomFileName() << "\". " << SDL_GetError() << "\n";
+		reportRomError("Failed to open the ROM file \"" + Configuration::getRomFileName() + "\". " + SDL_GetError());
 		return false;
 	}
 
 	Sint64 fileSize = SDL_RWsize(file);
-	if (fileSize <= 0)
+	if (fileSize < MIN_ROM_IMAGE_SIZE)
 	{
-		std::cout << "Failed to get file size for \"" << Configuration::getRomFileName() << "\".\n";
 		SDL_RWclose(file);
+		reportRomError("The ROM file \"" + Configuration::getRomFileName() + "\" is too small to be a Super Mario Bros. ROM image.");
 		return false;
 	}
 
-	romImage = new uint8_t[static_cast<size_t>(fileSize)];
-	SDL_RWread(file, romImage, sizeof(uint8_t), static_cast<size_t>(fileSize));
+	uint8_t* image = new uint8_t[static_cast<size_t>(fileSize)];
+	size_t bytesRead = SDL_RWread(file, image, sizeof(uint8_t), static_cast<size_t>(fileSize));
 	SDL_RWclose(file);
 
+	// Every iNES image starts with the bytes "NES" followed by 0x1A.
+	if (bytesRead != static_cast<size_t>(fileSize) || std::memcmp(image, "NES\x1A", 4) != 0)
+	{
+		delete[] image;
+		reportRomError("The ROM file \"" + Configuration::getRomFileName() + "\" is incomplete or is not an iNES image.");
+		return false;
+	}
+
+	romImage = image;
 	return true;
 }
 
@@ -193,21 +253,38 @@ static bool initialize()
 
 /// <summary>
 /// Android vibrate helper - called from touch controls.
+/// Calls MainActivity.vibrate(int) on the running activity. The method is looked up through the activity object
+/// because FindClass() on SDL's native thread uses the system class loader and cannot see application classes.
 /// </summary>
 void androidVibrate(int ms)
 {
 #ifdef __ANDROID__
-	JNIEnv* env = (JNIEnv*)SDL_AndroidGetJNIEnv();
-	if (!env) return;
+	JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+	jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+	if (env == nullptr || activity == nullptr)
+	{
+		return;
+	}
 
-	jclass clazz = env->FindClass("org/libsdl/app/SDLActivity");
-	if (!clazz) return;
+	jclass clazz = env->GetObjectClass(activity);
+	jmethodID method = (clazz != nullptr) ? env->GetMethodID(clazz, "vibrate", "(I)V") : nullptr;
+	if (method != nullptr)
+	{
+		env->CallVoidMethod(activity, method, static_cast<jint>(ms));
+	}
 
-	jmethodID method = env->GetStaticMethodID(clazz, "vibrate", "(I)V");
-	if (!method) return;
-
-	env->CallStaticVoidMethod(clazz, method, ms);
-	env->DeleteLocalRef(clazz);
+	// A missing method or a throwing callee leaves a pending Java exception; never let it reach the next JNI call.
+	if (env->ExceptionCheck())
+	{
+		env->ExceptionClear();
+	}
+	if (clazz != nullptr)
+	{
+		env->DeleteLocalRef(clazz);
+	}
+	env->DeleteLocalRef(activity);
+#else
+	(void)ms;
 #endif
 }
 
@@ -223,6 +300,9 @@ static void shutdown()
 	touchControls = nullptr;
 
 	SDL_CloseAudio();
+
+	delete[] romImage;
+	romImage = nullptr;
 
 	SDL_DestroyTexture(scanlineTexture);
 	SDL_DestroyTexture(texture);
@@ -242,6 +322,7 @@ static void mainLoop()
 	engine.reset();
 
 	bool running = true;
+	bool paused = false; // true while the app is in the background (Android): no GL context to draw into
 	int progStartTime = SDL_GetTicks();
 	int frame = 0;
 	while (running)
@@ -287,15 +368,17 @@ static void mainLoop()
 				break;
 
 			case SDL_APP_WILLENTERBACKGROUND:
-				if (smbEngine) {
-					SDL_PauseAudio(1);
+				paused = true;
+				SDL_PauseAudio(1);
+				// Touch release events are not delivered while backgrounded, so don't leave buttons held down.
+				if (touchControls) {
+					touchControls->releaseAll(engine.getController1());
 				}
 				break;
 
 			case SDL_APP_DIDENTERFOREGROUND:
-				if (smbEngine) {
-					SDL_PauseAudio(0);
-				}
+				paused = false;
+				SDL_PauseAudio(0);
 				break;
 
 			case SDL_APP_TERMINATING:
@@ -307,42 +390,47 @@ static void mainLoop()
 			}
 		}
 
-		const Uint8* keys = SDL_GetKeyboardState(NULL);
-		Controller& controller1 = engine.getController1();
-		controller1.setButtonState(BUTTON_A, keys[SDL_SCANCODE_X]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_A)));
-		controller1.setButtonState(BUTTON_B, keys[SDL_SCANCODE_Z]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_X)));
-		controller1.setButtonState(BUTTON_SELECT, keys[SDL_SCANCODE_BACKSPACE]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_BACK)));
-		controller1.setButtonState(BUTTON_START, keys[SDL_SCANCODE_RETURN]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_START)));
-		controller1.setButtonState(BUTTON_UP, keys[SDL_SCANCODE_UP]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_UP)));
-		controller1.setButtonState(BUTTON_DOWN, keys[SDL_SCANCODE_DOWN]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_DOWN)));
-		controller1.setButtonState(BUTTON_LEFT, keys[SDL_SCANCODE_LEFT]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_LEFT)));
-		controller1.setButtonState(BUTTON_RIGHT, keys[SDL_SCANCODE_RIGHT]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)));
+		if (paused)
+		{
+			// Backgrounded: the GL context may be gone, so don't update or draw, and don't try to catch up on the
+			// time that passed once the app comes back.
+			SDL_Delay(50);
+			frame = 0;
+			progStartTime = SDL_GetTicks();
+			continue;
+		}
 
-		Controller& controller2 = engine.getController2();
-		controller2.setButtonState(BUTTON_A, keys[SDL_SCANCODE_X]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_A)));
-		controller2.setButtonState(BUTTON_B, keys[SDL_SCANCODE_Z]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_X)));
-		controller2.setButtonState(BUTTON_SELECT, keys[SDL_SCANCODE_BACKSPACE]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_BACK)));
-		controller2.setButtonState(BUTTON_START, keys[SDL_SCANCODE_RETURN]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_START)));
-		controller2.setButtonState(BUTTON_UP, keys[SDL_SCANCODE_UP]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_UP)));
-		controller2.setButtonState(BUTTON_DOWN, keys[SDL_SCANCODE_DOWN]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_DOWN)));
-		controller2.setButtonState(BUTTON_LEFT, keys[SDL_SCANCODE_LEFT]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_LEFT)));
-		controller2.setButtonState(BUTTON_RIGHT, keys[SDL_SCANCODE_RIGHT]
-			|| (gameController && SDL_GameControllerGetButton(gameController, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)));
+		// Combine every input source (keyboard, gamepad and on-screen touch buttons) into one state per button.
+		// Touch state must be merged here: assigning keyboard/gamepad state alone would overwrite it every frame.
+		struct InputMapping
+		{
+			ControllerButton button;
+			SDL_Scancode key;
+			SDL_GameControllerButton gamepadButton;
+		};
+		static const InputMapping inputMappings[] =
+		{
+			{ BUTTON_A,      SDL_SCANCODE_X,         SDL_CONTROLLER_BUTTON_A },
+			{ BUTTON_B,      SDL_SCANCODE_Z,         SDL_CONTROLLER_BUTTON_X },
+			{ BUTTON_SELECT, SDL_SCANCODE_BACKSPACE, SDL_CONTROLLER_BUTTON_BACK },
+			{ BUTTON_START,  SDL_SCANCODE_RETURN,    SDL_CONTROLLER_BUTTON_START },
+			{ BUTTON_UP,     SDL_SCANCODE_UP,        SDL_CONTROLLER_BUTTON_DPAD_UP },
+			{ BUTTON_DOWN,   SDL_SCANCODE_DOWN,      SDL_CONTROLLER_BUTTON_DPAD_DOWN },
+			{ BUTTON_LEFT,   SDL_SCANCODE_LEFT,      SDL_CONTROLLER_BUTTON_DPAD_LEFT },
+			{ BUTTON_RIGHT,  SDL_SCANCODE_RIGHT,     SDL_CONTROLLER_BUTTON_DPAD_RIGHT }
+		};
+
+		const Uint8* keys = SDL_GetKeyboardState(NULL);
+		for (const InputMapping& mapping : inputMappings)
+		{
+			bool down = keys[mapping.key]
+				|| (gameController && SDL_GameControllerGetButton(gameController, mapping.gamepadButton))
+				|| (touchControls && touchControls->isButtonDown(mapping.button));
+
+			// Both emulated controllers mirror the same input, as in the original code.
+			engine.getController1().setButtonState(mapping.button, down);
+			engine.getController2().setButtonState(mapping.button, down);
+		}
 
 		if (keys[SDL_SCANCODE_R])
 		{
@@ -389,6 +477,11 @@ static void mainLoop()
 		}
 		frame++;
 	}
+
+	// `engine` goes out of scope here while the audio thread may still be running; make sure it stops using it.
+	SDL_LockAudio();
+	smbEngine = nullptr;
+	SDL_UnlockAudio();
 }
 
 /// <summary>

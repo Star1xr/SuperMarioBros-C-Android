@@ -26,14 +26,24 @@ public:
     void setScale(int s) { scale = s; }
     void vibrateFeedback();
 
+    /// Release every touch-driven button, e.g. when the app goes to the background.
+    void releaseAll(Controller& controller1);
+
+    /// True while any on-screen button mapped to `button` is held down by a finger.
+    bool isButtonDown(ControllerButton button) const;
+
 private:
+    static constexpr int NUM_BUTTONS = 10;
+    static constexpr int MAX_TOUCHES = 16;
+    // Index of the decorative centre of the D-pad. It must never trigger a button.
+    static constexpr int DPAD_CENTER = 4;
+
     bool visible;
     int scale;
-    bool lastPressed[8];
-    int touchToButton[16];
-    static constexpr int NUM_BUTTONS = 10;
+    bool lastPressed[NUM_BUTTONS] = {};
+    int touchToButton[MAX_TOUCHES];
 
-    TouchButton buttons[NUM_BUTTONS];
+    TouchButton buttons[NUM_BUTTONS] = {};
     void recalculateLayout();
     void drawRoundRect(uint32_t* buffer, int x, int y, int w, int h, int r, uint32_t color);
     void drawDpad(uint32_t* buffer, int cx, int cy, int size, uint32_t color);

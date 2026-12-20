@@ -25,6 +25,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default package list includes "tools", which sdkmanager no longer provides, so the
+          # step failed before anything was built. Nothing from the default list is needed: the NDK is installed
+          # below and Gradle downloads the platform and build tools it needs.
+          packages: ''
 
       - name: Cache Gradle and NDK
         uses: actions/cache@v4
@@ -40,72 +45,7 @@ jobs:
           sdkmanager --install "ndk;26.1.10909125" --sdk_root=$ANDROID_HOME
 
       - name: Set up SDL2
-        run: |
-          if [ ! -d "SDL2" ]; then
-            git clone --depth 1 --branch release-2.30.3 https://github.com/libsdl-org/SDL.git SDL2
-          fi
-
-      - name: Setup SDL2 Android Java sources
-        run: |
-          # Copy official SDL2 Android Java sources (9 files)
-          mkdir -p android/app/src/main/java/org/libsdl/app
-          cp SDL2/android-project/app/src/main/java/org/libsdl/app/*.java \
-            android/app/src/main/java/org/libsdl/app/
-
-          # Add vibrate() static method + missing imports to SDLActivity.java
-          python3 -c "
-          with open('android/app/src/main/java/org/libsdl/app/SDLActivity.java', 'r') as f:
-              content = f.read()
-
-          imports_to_add = []
-          if 'import android.os.Vibrator;' not in content:
-              imports_to_add.append('import android.os.Vibrator;')
-          if 'import android.os.VibrationEffect;' not in content:
-              imports_to_add.append('import android.os.VibrationEffect;')
-
-          if imports_to_add:
-              lines = content.split('\n')
-              last_import_idx = max(i for i, line in enumerate(lines) if line.startswith('import '))
-              for imp in reversed(imports_to_add):
-                  lines.insert(last_import_idx + 1, imp)
-              content = '\n'.join(lines)
-
-          vibrate_method = '''
-
-              public static void vibrate(int durationMs) {
-                  if (mSingleton != null) {
-                      Vibrator v = (Vibrator) mSingleton.getSystemService(Context.VIBRATOR_SERVICE);
-                      if (v != null && v.hasVibrator()) {
-                          if (Build.VERSION.SDK_INT >= 26)
-                              v.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE));
-                          else
-                              v.vibrate(durationMs);
-                      }
-                  }
-              }
-          '''
-
-          # Insert vibrate method before supportsRelativeMouse (a public SDLActivity method)
-          marker = 'public static boolean supportsRelativeMouse'
-          idx = content.find(marker)
-          if idx != -1:
-              content = content[:idx] + vibrate_method + '\n\n    ' + content[idx:]
-          else:
-              # Fallback: insert before last }
-              last_brace = content.rstrip().rfind('}')
-              content = content[:last_brace].rstrip() + vibrate_method + '\n' + content[last_brace:]
-
-          with open('android/app/src/main/java/org/libsdl/app/SDLActivity.java', 'w') as f:
-              f.write(content)
-
-          print('SDLActivity.java updated with vibrate method')
-          "
-
-      - name: Download ROM
-        run: |
-          curl -sL -o "assets/Super Mario Bros. (JU) (PRG0) [!].nes" \
-            "https://raw.githubusercontent.com/seven7bits/7bits/master/app/roms/Super%20Mario%20Bros.%20(JU)%20(PRG0)%20%5B!%5D.nes"
-          ls -la assets/
+        run: bash android/setup_sdl.sh
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3

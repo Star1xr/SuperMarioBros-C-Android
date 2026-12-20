@@ -47,6 +47,8 @@ android/local.properties
 android/gradle/wrapper/
 android/gradlew
 android/gradlew.bat
+# SDL's own Java classes, copied in by android/setup_sdl.sh
+android/app/src/main/java/org/libsdl/
 *.apk
 *.aab
 

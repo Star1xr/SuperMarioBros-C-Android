@@ -27,6 +27,32 @@ Running
 
 **This requires an *unmodified* copy of the `Super Mario Bros. (JU) (PRG0) [!].nes` ROM to run.** Without this, the game won't have any graphics, since the CHR data is used for rendering. By default, the program will look for this file in the current working directory, but this can also be configured in `smbc.conf`.
 
+Android
+-------
+
+The game also runs on Android with on-screen touch controls (D-pad, A, B, Select, Start), haptic feedback on button presses, and gamepad support.
+
+**Building**
+
+Requirements: JDK 17, the Android SDK, NDK `26.1.10909125` (`sdkmanager --install "ndk;26.1.10909125"`), Gradle 8.5 and git.
+
+```
+bash android/setup_sdl.sh      # fetches SDL2 (release-2.30.3) and SDL's Android Java classes
+cd android
+gradle wrapper --gradle-version 8.5
+./gradlew assembleDebug        # APK ends up in android/app/build/outputs/apk/debug/
+```
+
+The same steps run in CI (`.github/workflows/android-build.yml`).
+
+**ROM file.** The APK does not contain the ROM. Copy your own, unmodified `Super Mario Bros. (JU) (PRG0) [!].nes` into the app's storage folder, which the app shows in a dialog when it cannot find the ROM:
+
+```
+adb push "Super Mario Bros. (JU) (PRG0) [!].nes" /sdcard/Android/data/com.supermariobros.c/files/
+```
+
+On Android 10 and older a file manager or USB transfer works too. A different file name can be configured with `game.rom_file` in `smbc.conf` (kept in the app's preferences folder).
+
 Configuration
 -------------
 

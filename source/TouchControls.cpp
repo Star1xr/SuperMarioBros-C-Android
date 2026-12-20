@@ -101,12 +101,31 @@ void TouchControls::handleEvent(const SDL_Event& event, Controller& controller1)
         float ty = event.tfinger.y;
         int nx = (int)(tx * RENDER_WIDTH);
         int ny = (int)(ty * RENDER_HEIGHT);
-        int fingerId = event.tfinger.fingerId;
+        // SDL_FingerID is a signed 64-bit value; keep the slot index in [0, MAX_TOUCHES).
+        const int slot = static_cast<int>(((event.tfinger.fingerId % MAX_TOUCHES) + MAX_TOUCHES) % MAX_TOUCHES);
         int action = event.type;
+
+        // Press a button for the finger in `slot`, with haptic feedback on a fresh press.
+        auto press = [&](int index) {
+            touchToButton[slot] = index;
+            buttons[index].pressed = true;
+            controller1.setButtonState(buttons[index].nesButton, true);
+            if (!lastPressed[index]) {
+                lastPressed[index] = true;
+                vibrateFeedback();
+            }
+        };
+        // Release a button and re-arm its haptic feedback.
+        auto release = [&](int index) {
+            buttons[index].pressed = false;
+            lastPressed[index] = false;
+            controller1.setButtonState(buttons[index].nesButton, false);
+        };
 
         if (action == SDL_FINGERDOWN || action == SDL_FINGERMOTION) {
             int matchedButton = -1;
             for (int i = 0; i < NUM_BUTTONS; i++) {
+                if (i == DPAD_CENTER) continue; // decorative dead zone, never a button
                 SDL_Rect& r = buttons[i].rect;
                 if (nx >= r.x && nx < r.x + r.w && ny >= r.y && ny < r.y + r.h) {
                     matchedButton = i;
@@ -116,40 +135,48 @@ void TouchControls::handleEvent(const SDL_Event& event, Controller& controller1)
 
             if (action == SDL_FINGERDOWN) {
                 if (matchedButton >= 0) {
-                    touchToButton[fingerId % 16] = matchedButton;
-                    buttons[matchedButton].pressed = true;
-                    controller1.setButtonState(buttons[matchedButton].nesButton, true);
-                    if (!lastPressed[matchedButton]) {
-                        lastPressed[matchedButton] = true;
-                        vibrateFeedback();
-                    }
+                    press(matchedButton);
                 }
             } else {
-                int prevButton = touchToButton[fingerId % 16];
+                int prevButton = touchToButton[slot];
                 if (prevButton >= 0 && prevButton != matchedButton) {
-                    buttons[prevButton].pressed = false;
-                    controller1.setButtonState(buttons[prevButton].nesButton, false);
-                    touchToButton[fingerId % 16] = -1;
+                    release(prevButton);
+                    touchToButton[slot] = -1;
                 }
                 if (matchedButton >= 0 && prevButton != matchedButton) {
-                    touchToButton[fingerId % 16] = matchedButton;
-                    buttons[matchedButton].pressed = true;
-                    controller1.setButtonState(buttons[matchedButton].nesButton, true);
-                    if (!lastPressed[matchedButton]) {
-                        lastPressed[matchedButton] = true;
-                        vibrateFeedback();
-                    }
+                    press(matchedButton);
                 }
             }
         } else if (action == SDL_FINGERUP) {
-            int prevButton = touchToButton[fingerId % 16];
+            int prevButton = touchToButton[slot];
             if (prevButton >= 0) {
-                buttons[prevButton].pressed = false;
-                controller1.setButtonState(buttons[prevButton].nesButton, false);
-                touchToButton[fingerId % 16] = -1;
+                release(prevButton);
+                touchToButton[slot] = -1;
             }
         }
     }
+}
+
+void TouchControls::releaseAll(Controller& controller1) {
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        if (buttons[i].pressed) {
+            controller1.setButtonState(buttons[i].nesButton, false);
+        }
+        buttons[i].pressed = false;
+        lastPressed[i] = false;
+    }
+    std::memset(touchToButton, -1, sizeof(touchToButton));
+}
+
+bool TouchControls::isButtonDown(ControllerButton button) const {
+    if (!visible) return false;
+
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        if (buttons[i].pressed && buttons[i].nesButton == button) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void TouchControls::vibrateFeedback() {

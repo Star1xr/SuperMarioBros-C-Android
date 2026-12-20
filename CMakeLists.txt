@@ -14,6 +14,12 @@ else()
     set(TARGET_NAME SuperMarioBros-C)
 endif()
 
+if(NOT EXISTS ${CMAKE_SOURCE_DIR}/SDL2/CMakeLists.txt)
+    message(FATAL_ERROR
+        "SDL2 sources not found in ${CMAKE_SOURCE_DIR}/SDL2. "
+        "Run 'bash android/setup_sdl.sh', or clone libsdl-org/SDL (tag release-2.30.3) into SDL2/.")
+endif()
+
 set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "")
 set(SDL2_DISABLE_INSTALL ON CACHE BOOL "")
 add_subdirectory(${CMAKE_SOURCE_DIR}/SDL2)
