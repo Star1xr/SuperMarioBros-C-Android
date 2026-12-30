@@ -21,16 +21,26 @@
 #include "Configuration.hpp"
 #include "Constants.hpp"
 #include "OpenGLRendering.hpp"
+#ifdef __ANDROID__
+#include "AndroidPresentation.hpp"
+#else
 #include "TouchControls.hpp"
+#endif
 
 uint8_t* romImage;
 static SDL_Window* window;
+#ifndef __ANDROID__
 static SDL_Renderer* renderer;
 static SDL_Texture* texture;
 static SDL_Texture* scanlineTexture;
+#endif
 static SDL_GameController* gameController;
 static SMBEngine* smbEngine = nullptr;
+#ifdef __ANDROID__
+static AndroidPresentation* touchControls = nullptr;
+#else
 static TouchControls* touchControls = nullptr;
+#endif
 static uint32_t renderBuffer[RENDER_WIDTH * RENDER_HEIGHT];
 
 /// <summary>
@@ -156,16 +166,36 @@ static bool initialize()
 		return false;
 	}
 
+#ifdef __ANDROID__
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+#endif
 	// Create the SDL2 window
 	window = SDL_CreateWindow(APP_TITLE, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
 		RENDER_WIDTH * Configuration::getRenderScale(), RENDER_HEIGHT * Configuration::getRenderScale(),
-		SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI);
+		SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI
+#ifdef __ANDROID__
+        | SDL_WINDOW_FULLSCREEN_DESKTOP
+#endif
+        );
 	if (window == nullptr)
 	{
 		std::cout << "SDL_CreateWindow() failed during initialize(): " << SDL_GetError() << std::endl;
 		return false;
 	}
 
+#ifdef __ANDROID__
+    touchControls = new AndroidPresentation();
+    if (!touchControls->initialize(window, Configuration::getVsyncEnabled())) {
+        touchControls->shutdown();
+        delete touchControls;
+        touchControls = nullptr;
+        return false;
+    }
+#else
 	// Create the SDL2 renderer
 	// SDL_HINT_RENDER_DRIVER is used to specify which render driver to use. Otherwise the default is Direct3D.
 #ifndef __ANDROID__
@@ -212,6 +242,8 @@ static bool initialize()
 		scanlineTexture = generateScanlineTexture(renderer);
 	}
 
+#endif
+
 	// Set up custom palette, if configured
 	if (!Configuration::getPaletteFileName().empty())
 	{
@@ -222,12 +254,10 @@ static bool initialize()
 		}
 	}
 
-	// Initialize touch controls
-	touchControls = new TouchControls();
-#ifdef __ANDROID__
-	touchControls->setScale(10);
-#else
-	touchControls->setScale(Configuration::getRenderScale());
+#ifndef __ANDROID__
+    // Keep the desktop path unchanged.
+    touchControls = new TouchControls();
+    touchControls->setScale(Configuration::getRenderScale());
 #endif
 
 	if (Configuration::getAudioEnabled())
@@ -296,6 +326,9 @@ static void shutdown()
 	if (gameController)
 		SDL_GameControllerClose(gameController);
 
+#ifdef __ANDROID__
+    if (touchControls) touchControls->shutdown();
+#endif
 	delete touchControls;
 	touchControls = nullptr;
 
@@ -304,9 +337,11 @@ static void shutdown()
 	delete[] romImage;
 	romImage = nullptr;
 
+#ifndef __ANDROID__
 	SDL_DestroyTexture(scanlineTexture);
 	SDL_DestroyTexture(texture);
 	SDL_DestroyRenderer(renderer);
+#endif
 	SDL_DestroyWindow(window);
 
 	SDL_Quit();
@@ -341,6 +376,12 @@ static void mainLoop()
 				case SDL_WINDOWEVENT_CLOSE:
 					running = false;
 					break;
+#ifdef __ANDROID__
+                case SDL_WINDOWEVENT_FOCUS_LOST:
+                case SDL_WINDOWEVENT_SIZE_CHANGED:
+                    if (touchControls) touchControls->releaseAll(engine.getController1());
+                    break;
+#endif
 				}
 				break;
 
@@ -390,6 +431,23 @@ static void mainLoop()
 			}
 		}
 
+#ifdef __ANDROID__
+        if (touchControls && touchControls->takeMenuRequest() && !paused) {
+            SDL_PauseAudio(1);
+            touchControls->releaseAll(engine.getController1());
+            const SDL_MessageBoxButtonData buttons[] = {
+                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Resume"},
+                {0,1,"Quit"}
+            };
+            const SDL_MessageBoxData dialog = {SDL_MESSAGEBOX_INFORMATION,window,"Menu","Game paused",2,buttons,nullptr};
+            int choice=0;
+            if (SDL_ShowMessageBox(&dialog,&choice)==0 && choice==1) running=false;
+            if (Configuration::getAudioEnabled()) SDL_PauseAudio(0);
+            frame=0;
+            progStartTime=SDL_GetTicks();
+            if (!running) break;
+        }
+#endif
 		if (paused)
 		{
 			// Backgrounded: the GL context may be gone, so don't update or draw, and don't try to catch up on the
@@ -451,6 +509,9 @@ static void mainLoop()
 		engine.update();
 		engine.render(renderBuffer);
 
+#ifdef __ANDROID__
+        if (touchControls) touchControls->render(renderBuffer);
+#else
 		// Render touch controls on top of game frame
 		if (touchControls) {
 			touchControls->render(renderBuffer);
@@ -461,6 +522,7 @@ static void mainLoop()
 
 		// New function to use OpenGL for presenting the texture as the backbuffer
 		renderSDLOpenGLBackBuffer(window, texture);
+#endif
 
 		// Ensure that the framerate stays as close to the desired FPS as possible. If the frame was rendered faster,
 		// then delay. If the frame was slower, reset time so that the game doesn't try to "catch up", going super-speed.

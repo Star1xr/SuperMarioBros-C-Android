@@ -43,6 +43,7 @@ target_include_directories(${TARGET_NAME} PRIVATE source)
 target_compile_options(${TARGET_NAME} PRIVATE -Wno-c++11-narrowing)
 
 if(ANDROID)
+    target_sources(${TARGET_NAME} PRIVATE source/AndroidPresentation.cpp)
     target_link_libraries(${TARGET_NAME} PRIVATE SDL2::SDL2 GLESv2)
 else()
     target_link_libraries(${TARGET_NAME} PRIVATE SDL2::SDL2 opengl32)

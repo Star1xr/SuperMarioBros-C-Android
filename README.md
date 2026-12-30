@@ -133,3 +133,9 @@ License
 -------
 
 The author(s) of this project have no liability for what you do with this project. **DO NOT** distribute any rom file with this project or the executable you build with it: that would be unethical and illegal.
+
+### Android display and touch controls
+
+On Android, the original 256×240 game framebuffer is presented in a centered 4:3 viewport and styled with the bundled CRT-pi shader. NES touch controls are drawn separately at display resolution after the shader. Touch supports diagonal directions, simultaneous A/B, and multiple fingers, with haptic feedback. The top-right menu pauses the game and offers Resume or Quit. Desktop rendering is unchanged.
+
+The Android artwork and shader credits and licenses are in [assets/licenses/ANDROID-ASSETS.md](assets/licenses/ANDROID-ASSETS.md). The Linux host smoke test (`bash tests/run-android-presentation-smoke.sh`) uses SDL2 and GLES2/EGL to test only the presentation and input code; it does not require a ROM.
