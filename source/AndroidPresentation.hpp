@@ -24,6 +24,8 @@ public:
     void releaseAll(Controller& controller);
     bool isButtonDown(ControllerButton button) const;
     bool takeMenuRequest();
+    void setCrtEnabled(bool enabled) { crtEnabled = enabled; }
+    bool isCrtEnabled() const { return crtEnabled; }
 
 private:
     struct Image { GLuint texture = 0; int width = 0, height = 0; };
@@ -35,6 +37,7 @@ private:
     std::map<std::pair<SDL_TouchID,SDL_FingerID>,uint8_t> fingers;
     uint8_t down = 0;
     bool menuRequested = false;
+    bool crtEnabled = true;
 
     bool loadGraphics();
     void destroyGraphics();

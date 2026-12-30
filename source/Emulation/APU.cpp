@@ -488,7 +488,6 @@ private:
 APU::APU()
 {
 	frameValue = 0;
-	audioBufferLength = 0;
 
 	pulse1 = new Pulse(1);
 	pulse2 = new Pulse(2);
@@ -514,19 +513,7 @@ uint8_t APU::getOutput()
 
 void APU::output(uint8_t* buffer, int len)
 {
-	len = (len > audioBufferLength) ? audioBufferLength : len;
-	memcpy(buffer, audioBuffer, len);
-	if (len > audioBufferLength)
-	{
-		memcpy(buffer, audioBuffer, audioBufferLength);
-		audioBufferLength = 0;
-	}
-	else
-	{
-		memcpy(buffer, audioBuffer, len);
-		audioBufferLength -= len;
-		memcpy(audioBuffer, audioBuffer + len, audioBufferLength);
-	}
+	if (len > 0) audioBuffer.output(buffer, static_cast<size_t>(len));
 }
 
 void APU::stepFrame()
@@ -549,20 +536,11 @@ void APU::stepFrame()
 			break;
 		}
 
-		// Calculate the number of samples needed per 1/4 frame
-		//
-		int frequency = Configuration::getAudioFrequency();
+		// Retain fractional samples across ticks (e.g. 22050 Hz at 60 fps).
+		// This keeps the PCM producer in step with the callback over time.
+		const int samplesToWrite = sampleClock.samplesForTick(
+			Configuration::getAudioFrequency(), Configuration::getFrameRate());
 
-		// Example: we need 735 samples per frame for 44.1KHz sound sampling
-		//
-		int samplesToWrite = frequency / (Configuration::getFrameRate() * 4);
-		if (i == 3)
-		{
-			// Handle the remainder on the final tick of the frame counter
-			//
-			samplesToWrite = (frequency / Configuration::getFrameRate()) - 3 * (frequency / (Configuration::getFrameRate() * 4));
-		}
-		
 		SDL_LockAudio();
 
 		// Step the timer ~3729 times per quarter frame for most channels
@@ -574,7 +552,7 @@ void APU::stepFrame()
 				(stepIndex / 3729.0) > (j / (double)samplesToWrite))
 			{
 				uint8_t sample = getOutput();
-				audioBuffer[audioBufferLength + j] = sample;
+				audioBuffer.push(sample);
 				j++;
 			}
 
@@ -584,7 +562,6 @@ void APU::stepFrame()
 			triangle->stepTimer();
 			triangle->stepTimer();
 		}
-		audioBufferLength += samplesToWrite;
 		
 		SDL_UnlockAudio();
 	}

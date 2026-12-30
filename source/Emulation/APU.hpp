@@ -2,6 +2,7 @@
 #define APU_HPP
 
 #include <cstdint>
+#include "AudioSampleBuffer.hpp"
 
 #define AUDIO_BUFFER_LENGTH 4096
 
@@ -28,8 +29,8 @@ public:
 	void writeRegister(uint16_t address, uint8_t value);
 
 private:
-	uint8_t audioBuffer[AUDIO_BUFFER_LENGTH];
-	int audioBufferLength;
+	AudioSampleBuffer<AUDIO_BUFFER_LENGTH> audioBuffer;
+	AudioSampleClock sampleClock;
 
 	int frameValue; /**< The value of the frame counter. */
 

@@ -45,7 +45,9 @@ gradle wrapper --gradle-version 8.5
 
 The same steps run in CI (`.github/workflows/android-build.yml`).
 
-**ROM file.** The APK does not contain the ROM. Copy your own, unmodified `Super Mario Bros. (JU) (PRG0) [!].nes` into the app's storage folder, which the app shows in a dialog when it cannot find the ROM:
+**ROM file.** The APK does not contain the ROM. If no configured ROM is present at startup, select **Choose ROM** and use Android's document picker to choose your own unmodified `Super Mario Bros. (World / JU, PRG0).nes`. The app checks the iNES header, exact 40,976-byte size and the expected PRG/CHR payload checksum, copies it under a unique filename into the usual app ROM storage, and remembers the selection. Existing files are never overwritten. Cancel or invalid selection returns to the Choose ROM / Exit dialog. This is a dedicated SMB port, not a general NES emulator.
+
+You may still place your own configured ROM into the app storage folder manually:
 
 ```
 adb push "Super Mario Bros. (JU) (PRG0) [!].nes" /sdcard/Android/data/com.supermariobros.c/files/
@@ -136,6 +138,8 @@ The author(s) of this project have no liability for what you do with this projec
 
 ### Android display and touch controls
 
-On Android, the original 256×240 game framebuffer is presented in a centered 4:3 viewport and styled with the bundled CRT-pi shader. NES touch controls are drawn separately at display resolution after the shader. Touch supports diagonal directions, simultaneous A/B, and multiple fingers, with haptic feedback. The top-right menu pauses the game and offers Resume or Quit. Desktop rendering is unchanged.
+On Android, the original 256×240 game framebuffer is presented in a centered 4:3 viewport and styled with the bundled CRT-pi shader. NES touch controls are drawn separately at display resolution after the shader. Touch supports diagonal directions, simultaneous A/B, and multiple fingers, with haptic feedback. The top-right menu pauses the game and offers Resume, a persistent CRT on/off toggle, or Quit. Turning CRT off uses crisp nearest-neighbor sampling in the same 4:3 viewport; the control artwork is unchanged. Desktop rendering is unchanged.
 
 The Android artwork and shader credits and licenses are in [assets/licenses/ANDROID-ASSETS.md](assets/licenses/ANDROID-ASSETS.md). The Linux host smoke test (`bash tests/run-android-presentation-smoke.sh`) uses SDL2 and GLES2/EGL to test only the presentation and input code; it does not require a ROM.
+
+The ROM import compatibility checksum is the headerless Super Mario Bros. (World / JU PRG0) SHA-1 `FACEE9C577A5262DBE33AC4930BB0B58C8C037F7` / CRC32 `D445F698`, as documented in historical No-Intro metadata in the [Romhacking.net database archive](https://rhdn-archive.romhackplaza.org/?offset=5000&type=translations). No ROM content is distributed.

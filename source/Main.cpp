@@ -23,6 +23,7 @@
 #include "OpenGLRendering.hpp"
 #ifdef __ANDROID__
 #include "AndroidPresentation.hpp"
+#include "AndroidRomValidation.hpp"
 #else
 #include "TouchControls.hpp"
 #endif
@@ -36,6 +37,17 @@ static SDL_Texture* scanlineTexture;
 #endif
 static SDL_GameController* gameController;
 static SMBEngine* smbEngine = nullptr;
+static bool audioOpened = false;
+static int audioCallbackSamples = 2048;
+
+static int audioWarmupFrameCount()
+{
+    if (!audioOpened) return 0;
+    const int frequency = Configuration::getAudioFrequency();
+    const int frameRate = Configuration::getFrameRate();
+    if (frequency <= 0 || frameRate <= 0) return 1;
+    return static_cast<int>((static_cast<int64_t>(audioCallbackSamples) * frameRate + frequency - 1) / frequency) + 1;
+}
 #ifdef __ANDROID__
 static AndroidPresentation* touchControls = nullptr;
 #else
@@ -49,14 +61,73 @@ static uint32_t renderBuffer[RENDER_WIDTH * RENDER_HEIGHT];
 /// </summary>
 static constexpr Sint64 MIN_ROM_IMAGE_SIZE = 16 + 2 * 16384 + 8192;
 
+#ifdef __ANDROID__
+// SDL's Activity is the only bridge needed by the native startup/menu code.
+// Release JNI local references and clear lookup/call exceptions on every path.
+class AndroidActivityCall {
+public:
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    jobject activity = env ? static_cast<jobject>(SDL_AndroidGetActivity()) : nullptr;
+    jclass clazz = activity ? env->GetObjectClass(activity) : nullptr;
+    ~AndroidActivityCall() {
+        if (!env) return;
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (clazz) env->DeleteLocalRef(clazz);
+        if (activity) env->DeleteLocalRef(activity);
+    }
+    jmethodID method(const char* name,const char* signature) const {
+        return clazz ? env->GetMethodID(clazz,name,signature) : nullptr;
+    }
+};
+
+static std::string selectedAndroidRomPath() {
+    AndroidActivityCall call;
+    auto method=call.method("getSelectedRomPath","()Ljava/lang/String;");
+    if(!method) return {};
+    auto result=static_cast<jstring>(call.env->CallObjectMethod(call.activity,method));
+    if (!result || call.env->ExceptionCheck()) return {};
+    const char* chars=call.env->GetStringUTFChars(result,nullptr);
+    std::string path=chars?chars:"";
+    if(chars) call.env->ReleaseStringUTFChars(result,chars);
+    call.env->DeleteLocalRef(result);
+    return path;
+}
+
+static bool androidBoolean(const char* name,bool fallback) {
+    AndroidActivityCall call;
+    auto method=call.method(name,"()Z");
+    if(!method) return fallback;
+    bool result=call.env->CallBooleanMethod(call.activity,method)!=JNI_FALSE;
+    return call.env->ExceptionCheck()?fallback:result;
+}
+static int androidPickerState() {
+    AndroidActivityCall call;
+    auto method=call.method("pollRomPicker","()I");
+    if(!method) return 4;
+    int result=call.env->CallIntMethod(call.activity,method);
+    return call.env->ExceptionCheck()?4:result;
+}
+static void saveAndroidCrt(bool enabled) {
+    AndroidActivityCall call;
+    auto method=call.method("setCrtEnabled","(Z)V");
+    if(method) call.env->CallVoidMethod(call.activity,method,jboolean(enabled));
+}
+#endif
+
 /// <summary>
 /// Open the configured ROM file. On Android the ROM is not bundled with the app: it is looked up in the app's
 /// external and internal storage directories first, then through SDL's default lookup (APK assets or a literal path).
 /// </summary>
-static SDL_RWops* openRomFile()
+static SDL_RWops* openRomFile(bool& imported)
 {
+	imported = false;
 	const std::string& name = Configuration::getRomFileName();
 #ifdef __ANDROID__
+    const auto selected=selectedAndroidRomPath();
+    if (!selected.empty()) {
+        SDL_RWops* file=SDL_RWFromFile(selected.c_str(),"rb");
+        if (file) { imported=true; return file; }
+    }
 	if (!name.empty() && name[0] != '/')
 	{
 		const char* directories[] = { SDL_AndroidGetExternalStoragePath(), SDL_AndroidGetInternalStoragePath() };
@@ -97,16 +168,26 @@ static void reportRomError(const std::string& message)
 /// Load the Super Mario Bros. ROM image.
 /// </summary>
 /// <returns>true if the file was loaded successfully.</returns>
-static bool loadRomImage()
+static bool loadRomImage(bool* missing = nullptr)
 {
-	SDL_RWops* file = openRomFile();
+    if (missing) *missing=false;
+    bool imported=false;
+	SDL_RWops* file = openRomFile(imported);
 	if (file == nullptr)
 	{
-		reportRomError("Failed to open the ROM file \"" + Configuration::getRomFileName() + "\". " + SDL_GetError());
+        if (missing) *missing=true;
+        else reportRomError("Failed to open the ROM file \"" + Configuration::getRomFileName() + "\". " + SDL_GetError());
 		return false;
 	}
 
 	Sint64 fileSize = SDL_RWsize(file);
+#ifdef __ANDROID__
+    if (imported && fileSize != static_cast<Sint64>(AndroidRomValidation::Size)) {
+        SDL_RWclose(file);
+        reportRomError("The selected ROM has an unsupported size.");
+        return false;
+    }
+#endif
 	if (fileSize < MIN_ROM_IMAGE_SIZE)
 	{
 		SDL_RWclose(file);
@@ -126,9 +207,50 @@ static bool loadRomImage()
 		return false;
 	}
 
+#ifdef __ANDROID__
+    if (imported && !AndroidRomValidation::validRom(image,static_cast<size_t>(fileSize))) {
+        delete[] image;
+        reportRomError("The selected ROM is not the supported Super Mario Bros. PRG0 version.");
+        return false;
+    }
+#endif
 	romImage = image;
 	return true;
 }
+
+#ifdef __ANDROID__
+// Startup-only chooser. The Java Activity uses Android's document picker and
+// copies a validated ROM into the normal app ROM directory; no live game is running.
+static bool importMissingRom() {
+    for (;;) {
+        const SDL_MessageBoxButtonData buttons[] = {
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,"Choose ROM"},
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Exit"}
+        };
+        const SDL_MessageBoxData dialog = {SDL_MESSAGEBOX_INFORMATION,nullptr,
+            "NES ROM required",
+            "Choose your own unmodified Super Mario Bros. (World / JU, PRG0) .nes file. Other NES games are unsupported. The file will be copied into this app's ROM folder.",
+            2,buttons,nullptr};
+        int choice=0;
+        if(SDL_ShowMessageBox(&dialog,&choice)!=0 || choice!=1) return false;
+        if(!androidBoolean("requestRomPicker",false)) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"ROM picker","Could not open the document picker.",nullptr);
+            continue;
+        }
+        int state=1;
+        while(state==1) {
+            SDL_Event event;
+            while(SDL_PollEvent(&event)) {
+                if(event.type==SDL_QUIT || event.type==SDL_APP_TERMINATING) return false;
+            }
+            state=androidPickerState();
+            if(state==1) SDL_Delay(50);
+        }
+        if(state==2 && loadRomImage()) return true;
+        // Cancel/invalid document: return to the explicit Choose ROM / Exit popup.
+    }
+}
+#endif
 
 /// <summary>
 /// SDL Audio callback function.
@@ -142,6 +264,10 @@ static void audioCallback(void* userdata, uint8_t* buffer, int len)
 	{
 		smbEngine->audioCallback(buffer, len);
 	}
+    else if (len > 0)
+    {
+        std::memset(buffer, 0, static_cast<size_t>(len));
+    }
 }
 
 /// <summary>
@@ -153,11 +279,13 @@ static bool initialize()
 	// Load the configuration file
 	Configuration::initialize(CONFIG_FILE_NAME);
 
+#ifndef __ANDROID__
 	// Load the SMB ROM image
 	if (!loadRomImage())
 	{
 		return false;
 	}
+#endif
 
 	// Initialize SDL2
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) < 0)
@@ -167,6 +295,13 @@ static bool initialize()
 	}
 
 #ifdef __ANDROID__
+    // Initialize SDL first so the startup popup and the asynchronous Android
+    // document picker can dispatch lifecycle events while no window is drawing.
+    bool missing=false;
+    if (!loadRomImage(&missing) && (!missing || !importMissingRom())) {
+        SDL_Quit();
+        return false;
+    }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -189,6 +324,7 @@ static bool initialize()
 
 #ifdef __ANDROID__
     touchControls = new AndroidPresentation();
+    touchControls->setCrtEnabled(androidBoolean("getCrtEnabled",true));
     if (!touchControls->initialize(window, Configuration::getVsyncEnabled())) {
         touchControls->shutdown();
         delete touchControls;
@@ -263,19 +399,19 @@ static bool initialize()
 	if (Configuration::getAudioEnabled())
 	{
 		// Initialize audio
-		SDL_AudioSpec desiredSpec;
+		SDL_AudioSpec desiredSpec{};
 		desiredSpec.freq = Configuration::getAudioFrequency();
 		desiredSpec.format = AUDIO_S8;
 		desiredSpec.channels = 1;
-		desiredSpec.samples = 2048;
+		desiredSpec.samples = audioCallbackSamples;
 		desiredSpec.callback = audioCallback;
 		desiredSpec.userdata = NULL;
 
-		SDL_AudioSpec obtainedSpec;
-		SDL_OpenAudio(&desiredSpec, &obtainedSpec);
-
-		// Start playing audio
-		SDL_PauseAudio(0);
+        // SDL adapts to the device but keeps the callback in requested signed 8-bit mono.
+        audioOpened = SDL_OpenAudio(&desiredSpec, nullptr) == 0;
+        if (!audioOpened) SDL_Log("SDL_OpenAudio failed: %s", SDL_GetError());
+        else audioCallbackSamples = desiredSpec.samples;
+        // Leave paused until PCM has been queued.
 	}
 
 	return true;
@@ -332,7 +468,7 @@ static void shutdown()
 	delete touchControls;
 	touchControls = nullptr;
 
-	SDL_CloseAudio();
+    if (audioOpened) SDL_CloseAudio();
 
 	delete[] romImage;
 	romImage = nullptr;
@@ -355,6 +491,7 @@ static void mainLoop()
 	SMBEngine engine(romImage);
 	smbEngine = &engine;
 	engine.reset();
+    int audioWarmupFrames = audioWarmupFrameCount();
 
 	bool running = true;
 	bool paused = false; // true while the app is in the background (Android): no GL context to draw into
@@ -410,7 +547,7 @@ static void mainLoop()
 
 			case SDL_APP_WILLENTERBACKGROUND:
 				paused = true;
-				SDL_PauseAudio(1);
+                if (audioOpened) SDL_PauseAudio(1);
 				// Touch release events are not delivered while backgrounded, so don't leave buttons held down.
 				if (touchControls) {
 					touchControls->releaseAll(engine.getController1());
@@ -419,7 +556,7 @@ static void mainLoop()
 
 			case SDL_APP_DIDENTERFOREGROUND:
 				paused = false;
-				SDL_PauseAudio(0);
+                audioWarmupFrames = audioWarmupFrameCount();
 				break;
 
 			case SDL_APP_TERMINATING:
@@ -433,16 +570,24 @@ static void mainLoop()
 
 #ifdef __ANDROID__
         if (touchControls && touchControls->takeMenuRequest() && !paused) {
-            SDL_PauseAudio(1);
+            if (audioOpened) SDL_PauseAudio(1);
             touchControls->releaseAll(engine.getController1());
             const SDL_MessageBoxButtonData buttons[] = {
                 {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,"Resume"},
+                {0,2,touchControls->isCrtEnabled()?"CRT: Turn off":"CRT: Turn on"},
                 {0,1,"Quit"}
             };
-            const SDL_MessageBoxData dialog = {SDL_MESSAGEBOX_INFORMATION,window,"Menu","Game paused",2,buttons,nullptr};
+            const SDL_MessageBoxData dialog = {SDL_MESSAGEBOX_INFORMATION,window,"Menu","Game paused",3,buttons,nullptr};
             int choice=0;
-            if (SDL_ShowMessageBox(&dialog,&choice)==0 && choice==1) running=false;
-            if (Configuration::getAudioEnabled()) SDL_PauseAudio(0);
+            if (SDL_ShowMessageBox(&dialog,&choice)==0) {
+                if (choice==1) running=false;
+                else if (choice==2) {
+                    const bool enabled=!touchControls->isCrtEnabled();
+                    touchControls->setCrtEnabled(enabled);
+                    saveAndroidCrt(enabled);
+                }
+            }
+            audioWarmupFrames = audioWarmupFrameCount();
             frame=0;
             progStartTime=SDL_GetTicks();
             if (!running) break;
@@ -507,6 +652,7 @@ static void mainLoop()
 		}
 
 		engine.update();
+        if (audioWarmupFrames > 0 && --audioWarmupFrames == 0) SDL_PauseAudio(0);
 		engine.render(renderBuffer);
 
 #ifdef __ANDROID__
@@ -541,9 +687,9 @@ static void mainLoop()
 	}
 
 	// `engine` goes out of scope here while the audio thread may still be running; make sure it stops using it.
-	SDL_LockAudio();
+    if (audioOpened) SDL_LockAudio();
 	smbEngine = nullptr;
-	SDL_UnlockAudio();
+    if (audioOpened) SDL_UnlockAudio();
 }
 
 /// <summary>

@@ -205,8 +205,12 @@ void AndroidPresentation::render(const uint32_t* pixels) {
     Rect vp=gameViewport(w,h);
     if(vp.w<=0 || vp.h<=0)return;
     glViewport(int(vp.x),h-int(vp.y+vp.h),int(vp.w),int(vp.h));
-    GLuint program=crtProgram?crtProgram:overlayProgram;
-    if(crtProgram) {
+    const bool useCrt=crtEnabled && crtProgram!=0;
+    glBindTexture(GL_TEXTURE_2D,gameTexture);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,useCrt?GL_LINEAR:GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,useCrt?GL_LINEAR:GL_NEAREST);
+    GLuint program=useCrt?crtProgram:overlayProgram;
+    if(useCrt) {
         glUseProgram(crtProgram);
         static constexpr GLfloat identity[]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         glUniformMatrix4fv(glGetUniformLocation(crtProgram,"MVPMatrix"),1,GL_FALSE,identity);

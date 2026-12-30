@@ -1,6 +1,7 @@
 // Host GLES2 smoke test: no ROM, no engine, no game/audio code is executed.
 // See tests/run-android-presentation-smoke.sh.
 #include "AndroidPresentation.hpp"
+#include "AndroidRomValidation.hpp"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -68,6 +69,28 @@ int main(int argc,char** argv) {
         frame[y*RENDER_WIDTH+x]=0xff000000u|(uint32_t(x)<<16)|(uint32_t(239-y)<<8)|0x50u;
     p.render(frame.data());
     assert(glGetError()==GL_NO_ERROR);
+    uint8_t crt[4]{}, stock[4]{};
+    glReadPixels(800,450,1,1,GL_RGBA,GL_UNSIGNED_BYTE,crt);
+    p.setCrtEnabled(false);
+    assert(!p.isCrtEnabled());
+    p.render(frame.data());
+    glReadPixels(800,450,1,1,GL_RGBA,GL_UNSIGNED_BYTE,stock);
+    assert(glGetError()==GL_NO_ERROR);
+    assert(stock[0]>=127 && stock[0]<=128 && stock[1]>=119 && stock[1]<=120 && stock[2]==0x50);
+    assert(crt[0]!=stock[0] || crt[1]!=stock[1]);
+    p.setCrtEnabled(true);
+    p.render(frame.data());
+    assert(p.isCrtEnabled());
+    // Synthetic headers only. No game data and no protected audio are needed.
+    std::vector<uint8_t> fakeRom(AndroidRomValidation::Size);
+    fakeRom[0]='N';fakeRom[1]='E';fakeRom[2]='S';fakeRom[3]=0x1a;fakeRom[4]=2;fakeRom[5]=1;
+    assert(AndroidRomValidation::validHeader(fakeRom.data(),fakeRom.size()));
+    assert(!AndroidRomValidation::validRom(fakeRom.data(),fakeRom.size()));
+    fakeRom[6]=4; // unsupported trainer shifts payload
+    assert(!AndroidRomValidation::validHeader(fakeRom.data(),fakeRom.size()));
+    assert(!AndroidRomValidation::validHeader(fakeRom.data(),fakeRom.size()-1));
+    const uint8_t known[]={'1','2','3','4','5','6','7','8','9'};
+    assert(AndroidRomValidation::payloadCrc(known,sizeof(known))==0xcbf43926u);
     if(argc>1) {
         std::vector<uint8_t> rgba(w*h*4);
         glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
