@@ -401,13 +401,13 @@ static bool initialize()
 		// Initialize audio
 		SDL_AudioSpec desiredSpec{};
 		desiredSpec.freq = Configuration::getAudioFrequency();
-		desiredSpec.format = AUDIO_S8;
+		desiredSpec.format = AUDIO_S16SYS;
 		desiredSpec.channels = 1;
 		desiredSpec.samples = audioCallbackSamples;
 		desiredSpec.callback = audioCallback;
 		desiredSpec.userdata = NULL;
 
-        // SDL adapts to the device but keeps the callback in requested signed 8-bit mono.
+        // SDL adapts to the device but keeps the callback in requested native-endian signed 16-bit mono.
         audioOpened = SDL_OpenAudio(&desiredSpec, nullptr) == 0;
         if (!audioOpened) SDL_Log("SDL_OpenAudio failed: %s", SDL_GetError());
         else audioCallbackSamples = desiredSpec.samples;

@@ -247,6 +247,7 @@ public:
 		lengthEnabled = false;
 		lengthValue = 0;
 		timerPeriod = 0;
+		timerValue = 0;
 		dutyValue = 0;
 		counterPeriod = 0;
 		counterValue = 0;
@@ -503,12 +504,12 @@ APU::~APU()
 	delete noise;
 }
 
-uint8_t APU::getOutput()
+int16_t APU::getOutput()
 {
 	double pulseOut = 0.00752 * (pulse1->output() + pulse2->output());
 	double tndOut = 0.00851 * triangle->output() + 0.00494 * noise->output();
 
-	return static_cast<uint8_t>(floor(255.0 * (pulseOut + tndOut)));
+	return pcmOutput.convert(pulseOut + tndOut);
 }
 
 void APU::output(uint8_t* buffer, int len)
@@ -538,8 +539,9 @@ void APU::stepFrame()
 
 		// Retain fractional samples across ticks (e.g. 22050 Hz at 60 fps).
 		// This keeps the PCM producer in step with the callback over time.
-		const int samplesToWrite = sampleClock.samplesForTick(
-			Configuration::getAudioFrequency(), Configuration::getFrameRate());
+		const int frequency = Configuration::getAudioFrequency();
+		pcmOutput.setSampleRate(frequency);
+		const int samplesToWrite = sampleClock.samplesForTick(frequency, Configuration::getFrameRate());
 
 		SDL_LockAudio();
 
@@ -551,7 +553,7 @@ void APU::stepFrame()
 			if (j < samplesToWrite &&
 				(stepIndex / 3729.0) > (j / (double)samplesToWrite))
 			{
-				uint8_t sample = getOutput();
+				int16_t sample = getOutput();
 				audioBuffer.push(sample);
 				j++;
 			}

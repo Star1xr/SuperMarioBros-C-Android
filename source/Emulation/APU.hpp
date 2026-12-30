@@ -29,7 +29,8 @@ public:
 	void writeRegister(uint16_t address, uint8_t value);
 
 private:
-	AudioSampleBuffer<AUDIO_BUFFER_LENGTH> audioBuffer;
+	AudioSampleBuffer<AUDIO_BUFFER_LENGTH, int16_t> audioBuffer;
+	PcmOutputFilter pcmOutput;
 	AudioSampleClock sampleClock;
 
 	int frameValue; /**< The value of the frame counter. */
@@ -39,7 +40,7 @@ private:
 	Triangle* triangle;
 	Noise* noise;
 
-	uint8_t getOutput();
+	int16_t getOutput();
 	void stepEnvelope();
 	void stepSweep();
 	void stepLength();
